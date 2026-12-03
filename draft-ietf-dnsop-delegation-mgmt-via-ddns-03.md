@@ -222,8 +222,8 @@ following changes are in scope:
 * changes to the NS RRset
 * changes to glue (if any)
 * changes to the DS RRset (if any)
-* changes to the KEY RRset (only used for validation of UPDATE
-  messages, see {{keys}})
+* changes to the child's KEY RRset as held by the UPDATE Receiver
+  (only used for validation of UPDATE messages, see {{keys}})
 
 Whether other updates are accepted is a matter of UPDATE Receiver
 policy and outside the scope of this document.
@@ -235,13 +235,14 @@ server or by a separate agent for the child, at the time that the
 delegation information for the child zone changes in some way that
 requires an update in the parent zone. If it contains a record
 with the "UPDATE" scheme, the child sends a DNS UPDATE with the exact
-change to the indicated target, signed with its SIG(0) key. An UPDATE
+change to the indicated target, signed with its SIG(0) key; otherwise,
+this mechanism is not available for the child. An UPDATE
 message MUST NOT contain both changes to the delegation information
 and changes to the KEY RRset.
 
 DNS UPDATEs SHOULD
 be carried over TCP (or a connection-oriented secure transport such
-as DoT {{?RFC7858}}); this avoids the spoofing and fragmentation
+as DNS over TLS (DoT) {{?RFC7858}}); this avoids the spoofing and fragmentation
 exposure of UDP and
 accommodates large SIG(0) signatures.
 
@@ -276,9 +277,11 @@ fails determines the response; the UPDATE is then not applied.
 5. Authorization: The UPDATE Receiver MUST only allow updates to the
    delegation information of a child zone when the UPDATE is signed by
    a trusted SIG(0) key whose name is the exact same name as the child
-   zone, unless it implements an alternative authorization scheme (for
-   example a registrar-operated key authorized to manage many
-   children). Otherwise, the response is REFUSED.
+   zone, unless it implements an alternative authorization scheme that
+   provides per-child authorization of equivalent strength (for
+   example a registrar-operated key authorized for each of the
+   children managed by that registrar). Otherwise, the response is
+   REFUSED.
 
 6. Update policy: The UPDATE only contains changes permitted by the
    UPDATE Receiver's policy, which typically allows only changes to
@@ -379,7 +382,10 @@ UPDATE.
 Only the child should have access to the SIG(0) private key. The
 corresponding SIG(0) public key only needs to be
 available to the parent UPDATE Receiver (e.g., in
-some sort of database); it need not be published in the parent zone.
+some sort of database). Where this document refers to (changes to) the
+child's KEY RRset in the context of UPDATE messages, it means this
+state held by the UPDATE Receiver; it is not published in the parent
+zone.
 
 ## Bootstrapping the Child's Key {#bootstrap}
 
@@ -438,10 +444,10 @@ authenticated using the signaling mechanism of {{!RFC9615}}, with KEY
 records in place of CDS/CDNSKEY records and with the signaling type
 `_sig0key` in place of `_dsboot`. To this end, the KEY RRset published
 at the child apex is co-published at the signaling name under each
-signaling domain (Section 4.1 of {{!RFC9615}}), i.e., at
-`_sig0key.{child}._signal.{nameserver}`. As in {{!RFC9615}}, the copy
-at the child apex is part of this method: it is retrieved without
-DNSSEC validation and compared with the authenticated copies. This is
+signaling domain (Section 4.1 of {{!RFC9615}}), i.e., at the name
+`_sig0key.{child}._signal.{nameserver}` for each nameserver hostname
+outside the child domain. As in {{!RFC9615}}, the copy
+at the child apex is part of this method; this is
 unrelated to the method of {{at-apex}}, which only applies to securely
 delegated child zones.
 
@@ -458,7 +464,11 @@ signatures, at:
 
 To validate the key, the UPDATE Receiver MUST execute the steps of
 Section 4.2 of {{!RFC9615}}, retrieving the KEY RRset instead of the
-CDS/CDNSKEY RRsets. Validation succeeds if the procedure completes
+CDS/CDNSKEY RRsets. That is, the KEY RRset retrieved from the child
+apex via each of the delegation's nameservers has to equal the copies
+retrieved, with DNSSEC validation, from each signaling name; a signed
+KEY RRset under a single nameserver's hostname is not
+sufficient. Validation succeeds if the procedure completes
 without error and the KEY RRset contains the key received in the
 bootstrap UPDATE.
 
@@ -469,14 +479,17 @@ is out of scope for this document.
 ### When Child Zone Is Unsigned {#unsigned}
 
 If neither of the above methods is applicable, it is
-possible for the parent to use a "bootstrap policy" modeled after the
+possible for the UPDATE Receiver to use a "bootstrap policy" modeled
+after the
 "Accept after Delay" method of Section 3.3 of {{!RFC8078}}:
-To mitigate a possible on-path attacker, do the look up of the child
-KEY RRset, using TCP transport, from multiple vantage points, at
-multiple times. If the KEY RRset is consistent over time and
-space and contains the key received in the bootstrap UPDATE, it is
-considered authentic. For the limitations of this method, see
-{{sec-bootstrap}}.
+To mitigate a possible on-path attacker, it looks up the KEY RRset at
+the child apex, querying each of the delegation's nameservers from
+multiple vantage points, at
+multiple times. The lookups MUST use TCP or, where the nameserver
+supports it, an encrypted transport such as DoT or DNS over QUIC (DoQ)
+{{?RFC9250}}. Validation succeeds if the KEY RRset is consistent over
+time and space and contains the key received in the bootstrap UPDATE.
+For the limitations of this method, see {{sec-bootstrap}}.
 
 ### Manual Bootstrap {#manual}
 
@@ -485,7 +498,9 @@ especially in the case of non-registry parents with a small number of
 child delegations. In those cases there is by definition some
 mechanism in place to communicate information from the child to the
 parent (email, a web form, etc.), which can also be used for
-validating the key received in the bootstrap UPDATE.
+validating the key received in the bootstrap UPDATE. "Manual" refers
+to the key being validated by means outside the DNS; such means may
+themselves be automated (e.g., a provisioning interface).
 
 ## Publishing Supported Bootstrap Methods {#publishing}
 
@@ -521,8 +536,8 @@ child to re-bootstrap.
 
 Sometimes things get out of sync in spite of all efforts (e.g., the
 parent end losing the child public key, the child end losing the
-private key, or a key rollover that for some reason didn't sync
-correctly).
+private key, a host being restored to an earlier state, or a key
+rollover that for some reason didn't sync correctly).
 In all such cases, as soon as the child becomes aware of the problem
 it should simply re-bootstrap by the same mechanism as used
 initially ({{bootstrap}}).
@@ -531,7 +546,10 @@ initially ({{bootstrap}}).
 
 In order to protect against forged responses (see {{sec-responses}}),
 the UPDATE Receiver SHOULD also maintain a SIG(0) key
-pair and use its private key to sign responses to the child. When the
+pair and use its private key to sign responses to the child. The
+SIG(0) signature of a response also covers the request (Section 3.1 of
+{{!RFC2931}}), which binds the response to the UPDATE that it answers.
+When the
 child makes key-state inquiries (for example via the KeyState
 mechanism of {{?I-D.berra-dnsop-keystate}}), the UPDATE Receiver MUST
 sign its responses.
@@ -573,8 +591,12 @@ is that the
 target of the DNS UPDATE is operated by the registrar (or possibly
 that the DNS UPDATE is forwarded to the registrar). The registrar
 performs its normal verifications of a change and then transforms the
-update into an EPP {{?RFC5730}} transaction to communicate it to the
-registry. For the child to find its registrar's UPDATE Receiver, the
+update into an Extensible Provisioning Protocol (EPP) {{?RFC5730}}
+transaction to communicate it to the
+registry. Note that a SIG(0) signature covers the entire message
+including its header; a forwarded UPDATE therefore has to reach the
+registrar unmodified (including its message ID) for the signature to
+remain verifiable. For the child to find its registrar's UPDATE Receiver, the
 registry publishes a child-specific DSYNC record with that receiver
 as the target (Section 3.2 of {{!RFC9859}}; see Example 2 in
 {{locating}}).
@@ -586,24 +608,48 @@ requested.
 
 # Security Considerations
 
-The UPDATE Receiver has to verify the
+The UPDATE Receiver MUST verify the
 authenticity of the DNS UPDATE and then do the same checks and
 verifications as for CDS/CDNSKEY/CSYNC processing ({{processing}}).
 The difference is only in the authentication: a single SIG(0) signature
 by a key that the UPDATE Receiver trusts vs DNSSEC signatures that
 chain back to a DNSSEC trust anchor that the validator trusts.
 
+## Power of the SIG(0) Key {#sec-power}
+
+A trusted child SIG(0) key permits complete takeover of the
+delegation: its holder can point the delegation to nameservers of
+their choice and replace or remove the DS RRset. As the DNS-based
+bootstrap methods rely on what the delegation's nameservers serve, the
+holder can then also bootstrap a new key, so that legitimate control
+cannot be regained via (re-)bootstrapping. In effect, the SIG(0) key
+is more powerful than the child's DNSSEC keys. Consequently:
+
+* The child's SIG(0) private key needs to be protected at least as
+  well as the key signing key (KSK) of the child zone.
+
+* Parent-side entities SHOULD notify the points of contact known to
+  them of delegation changes made via this mechanism through an
+  independent channel (see also Section 5 of {{!RFC10026}}), and MAY
+  apply additional checks (such as a confirmation through that
+  channel) to an UPDATE that removes the DS RRset or replaces the
+  entire NS RRset.
+
+* Changes to NS and glue records MUST NOT be applied while a
+  registration lock prohibiting such changes is in effect (such as the
+  EPP statuses clientUpdateProhibited and serverUpdateProhibited
+  {{?RFC5731}}). DS changes are instead handled as recommended for
+  automated DS maintenance in Section 6.1 of {{!RFC10026}}.
+
 ## Authorization Scoping
 
-The requirement for an UPDATE to
-the delegation information of a child zone to be signed by a
-trusted SIG(0) key of the same name ({{processing}}) binds the
+The name-scoping rule of {{processing}} binds the
 authority to
 change a child's delegation to possession of a key bootstrapped
 specifically for that child, and prevents one child (or one
-compromised key) from altering the delegation of another. An UPDATE
-Receiver that implements an alternative authorization scheme takes on
-the responsibility for authorizing each change by other means.
+compromised key) from altering the delegation of another. A key
+that is authorized for many children (such as a registrar's key) is a
+high-value target.
 
 ## SIG(0) Key Bootstrap {#sec-bootstrap}
 
@@ -616,17 +662,27 @@ the signaling domains. As in {{!RFC9615}}, whose Security
 Considerations apply, trust is thus placed in the operators of the
 zones containing the child's nameserver hostnames.
 
+These methods accept any key found in the KEY RRset at the child apex,
+regardless of the purpose for which it was published there. Whoever
+holds the private key for any key in that RRset can thus acquire
+control over the delegation. Children therefore need to ensure that
+the apex KEY RRset only contains keys whose holders are meant to have
+that authority.
+
 The `unsigned` method does not provide such authentication. It
 authenticates only the current operator of the child's
 authoritative servers, not the registrant: an attacker who controls
 (or is on-path to all of) the child's authoritative name servers can
-present a chosen KEY.
-That exposure, however, is not introduced by this mechanism - such an
-attacker can already manipulate the child zone regardless.
+present a chosen KEY and thereby gain lasting control over the
+delegation, including its NS RRset.
+That is a risk introduced by this mechanism: these children have no
+other automated way to change the delegation, and a
+temporary ability to manipulate responses becomes permanent control.
 The method's strength against on-path attackers increases
 with the number and diversity of vantage points used. Still, this
 is the weakest of the defined bootstrap methods; for DS
-provisioning, {{!RFC9615}} establishes authenticated bootstrapping as
+provisioning, {{!RFC9615}} (which updates {{!RFC8078}}) establishes
+authenticated bootstrapping as
 preferred over the methods of Section 3 of {{!RFC8078}}.
 
 An attacker able to forge the SVCB record announcing the supported
@@ -639,10 +695,12 @@ that children can detect such tampering.
 
 Responses from the UPDATE Receiver are authenticated only when the
 receiver signs them with its own SIG(0) key and the child has
-validated that key (see {{mutual-authentication}}). Otherwise,
-an attacker able to
-inject responses could, for example, falsely report a key as unknown
-and trigger unnecessary re-bootstrap. This is a denial/disruption
+validated that key (see {{mutual-authentication}}). An attacker able
+to inject unauthenticated responses can, for example, falsely report a
+key as unknown
+and trigger unnecessary re-bootstrap, forge a NOERROR response so that
+the child stops retrying, or forge error responses so that
+the child gives up. This is a denial/disruption
 risk rather than an integrity risk: it cannot cause an unauthorized
 delegation change. Whether to act on unauthenticated responses when
 receiver-key trust cannot be established is subject to local policy.
@@ -657,6 +715,16 @@ RCODE BADTIME, see {{processing}}), and the
 window SHOULD be kept small, to limit the value of a captured UPDATE
 to an attacker.
 
+Within the window, a captured UPDATE can still be replayed, for
+example to revert a change made by a subsequent UPDATE. As specified
+for TSIG in Section 5.2.3 of {{!RFC8945}}, the UPDATE Receiver
+therefore SHOULD remember the signature inception time of the most
+recent UPDATE accepted for a key, and respond with BADTIME to any
+UPDATE signed by that key with an earlier inception time. (An identical
+retransmission, e.g., after a lost response, thus remains acceptable.)
+Senders consequently need to use a later inception time for each new
+UPDATE.
+
 ## Denial of Service
 
 The UPDATE Receiver is a potential target for denial-of-service
@@ -669,21 +737,50 @@ from any parent name server even in the worst case the only service
 that can be subject to an attack is the UPDATE Receiver itself; other
 methods of updating delegation information remain available.
 
+Bootstrap UPDATEs are not authenticated. Each of them causes the
+UPDATE Receiver to keep state and to send validation queries (from
+several vantage points, for the `unsigned` method), and limits per
+child do not help against an attacker who cycles through child names.
+UPDATE Receivers therefore MUST bound the resources spent on bootstrap
+processing, e.g., by rate limiting per source address, by bounding the
+number and lifetime of "known" keys (evicting old ones rather than
+refusing new ones, so that a child's own bootstrap cannot be blocked),
+and by refusing bootstrap UPDATEs
+for names that are not delegated.
+
 ## Choice of SIG(0) Signature Algorithm
 
-SIG(0) uses the same signature algorithms as DNSSEC {{DNSKEY-IANA}}.
+SIG(0) keys and signatures use the algorithm numbers of DNSSEC
+{{DNSKEY-IANA}}. The recommendations recorded in that registry
+{{!RFC9904}} apply to this mechanism as well: a child MUST NOT use an
+algorithm listed as "MUST NOT" in the "Use for DNSSEC Signing" column
+(such as RSAMD5),
+and UPDATE Receivers MUST NOT accept keys of such an algorithm. For
+interoperability, UPDATE Receivers SHOULD support the algorithms listed
+as "MUST" in the "Implement for DNSSEC Signing" column.
+
 As the child's SIG(0) public key is, in the common case, discoverable
 in DNS, an adversary capable of breaking the signature
 algorithm of the SIG(0) key from the public key alone can
 forge DNS UPDATEs to the parent UPDATE Receiver and substitute
 arbitrary delegation information.
-
 As the DNS UPDATEs described in this document are infrequent and
 carried over TCP, this path imposes
-no significant wire-size constraint on the SIG(0) signature. The
-larger public keys and signatures of post-quantum algorithms will
-therefore not be a deployment obstacle once a code point has been
+no significant wire-size constraint on the SIG(0) signature; the size
+of the public key matters somewhat more, as KEY RRsets are retrieved
+with ordinary queries during bootstrap. The larger keys and
+signatures of post-quantum algorithms are thus less of
+a deployment obstacle here than for DNSSEC in general, once a code
+point has been
 assigned and they are supported by the UPDATE Receiver.
+
+## Privacy Considerations
+
+The delegation information conveyed by this mechanism is intended for
+publication in the DNS. The Extended DNS Errors of {{responses}}
+reveal the bootstrap state of a key, but only to senders that can
+produce a valid signature with it; the sensitivity of
+this information is low.
 
 # IANA Considerations {#iana}
 
@@ -782,6 +879,17 @@ the "Extended DNS Error Codes" registry {{!RFC8914}}:
 > Fixed examples (wildcard DSYNC owner names, ServiceMode SVCB record,
 > reserved example names) and IANA table formats; dropped references
 > not needed for the specification.
+
+> Addressed the SECDIR review (Donald Eastlake): Security
+> Considerations on the power of the SIG(0) key (key protection,
+> notifications, registration locks), on other keys in the apex KEY
+> RRset, on the new risk of the unsigned method, on forged responses,
+> on bootstrap UPDATEs as a denial-of-service vector, and on privacy;
+> replay protection within the signature time window; algorithm
+> recommendations per RFC 9904; alternative authorization schemes need
+> equivalent per-child strength; explicit handling of in-domain
+> nameservers for via-ns; TCP or encrypted transport for the unsigned
+> method; the KEY RRset is state of the UPDATE Receiver.
 
 > Addressed implementation feedback from Karl Dyson: UPDATEs MUST
 > include an OPT record (FORMERR otherwise), as BADKEY, BADTIME and
