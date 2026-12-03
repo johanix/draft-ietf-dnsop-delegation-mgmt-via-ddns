@@ -243,29 +243,50 @@ DNS UPDATEs SHOULD
 be carried over TCP (or a connection-oriented secure transport such
 as DoT {{?RFC7858}}); this avoids the spoofing and fragmentation
 exposure of UDP and
-accommodates large SIG(0) signatures. They need to include an OPT
-record {{!RFC6891}}, so that the response can convey the BADKEY RCODE
-and Extended DNS Errors (see {{responses}}).
+accommodates large SIG(0) signatures.
+
+An UPDATE MUST include an OPT record {{!RFC6891}}: some of the
+response codes used by this mechanism ({{responses}}), like Extended
+DNS Errors
+{{!RFC8914}}, can only be conveyed in an OPT record, which a response
+cannot carry unless the request did (Section 7 of {{!RFC6891}}).
 
 ## Processing the UPDATE in the UPDATE Receiver {#processing}
 
-The UPDATE Receiver applies an UPDATE only if all of the following
-checks succeed:
+The UPDATE Receiver performs the checks below. The first check that
+fails determines the response; the UPDATE is then not applied.
 
-1. Authorization: The UPDATE Receiver MUST only allow updates to the
+1. Format: The UPDATE includes an OPT record and does not contain both
+   changes to delegation information and changes to the KEY RRset.
+   Otherwise, the response is FORMERR.
+
+2. Key: The key that signed the UPDATE is known to the UPDATE Receiver
+   (otherwise: BADKEY). For a bootstrap UPDATE ({{bootstrap}}), the key
+   is taken from the UPDATE itself.
+
+3. Signature: The signature's inception and expiration times are
+   acceptable as specified in {{replay}} (otherwise: BADTIME), and the
+   signature verifies (otherwise: REFUSED).
+
+4. Trust: The key is trusted (otherwise: REFUSED with one of the
+   Extended DNS Errors listed in {{responses}}). A bootstrap UPDATE
+   whose key is not yet trusted is exempt from this check; it is
+   processed as described in {{bootstrap}} instead of checks 5 to 7.
+
+5. Authorization: The UPDATE Receiver MUST only allow updates to the
    delegation information of a child zone when the UPDATE is signed by
    a trusted SIG(0) key whose name is the exact same name as the child
    zone, unless it implements an alternative authorization scheme (for
    example a registrar-operated key authorized to manage many
-   children).
+   children). Otherwise, the response is REFUSED.
 
-2. Update policy: The UPDATE only contains changes permitted by the
+6. Update policy: The UPDATE only contains changes permitted by the
    UPDATE Receiver's policy, which typically allows only changes to
    the NS RRset, glue and DS RRset. Changes to the child's KEY RRset
-   are accepted only as described in {{keys}}. An UPDATE that contains
-   both kinds of changes MUST be rejected with RCODE FORMERR.
+   are accepted only as described in {{keys}}. Otherwise, the response
+   is REFUSED.
 
-3. Acceptance checks: The requested change passes the same acceptance
+7. Acceptance checks: The requested change passes the same acceptance
    checks that apply when a change is requested via CDS/CDNSKEY or
    CSYNC records, except for requirements on the consistency of such
    records across nameservers {{!RFC9975}} (the change is fully
@@ -276,11 +297,12 @@ checks succeed:
    glue changes, the checks defined for CSYNC processing apply
    (Section 3.2 of {{!RFC7477}}), and the UPDATE Receiver SHOULD check
    that the update, if applied, does not break the delegation (Section
-   3.2 of {{!RFC9975}}).
+   3.2 of {{!RFC9975}}). Otherwise, the response is REFUSED.
 
 If
 these requirements are fulfilled the change may be applied to the
-parent zone in whatever manner the parent zone is maintained.
+parent zone in whatever manner the parent zone is maintained, and the
+response is NOERROR.
 
 ## Interpretation of the Response {#responses}
 
@@ -293,9 +315,14 @@ NOERROR
   accepted, i.e., the change to the parent DNS data should be expected
   to be published in the parent zone at some future time.
 
+FORMERR
+: The UPDATE does not meet the requirements of {{sending}}.
+
 REFUSED
-: The UPDATE Receiver declines to process the UPDATE. REFUSED
-  may be a transient condition (for example a policy or
+: The UPDATE Receiver declines to process the UPDATE, for example
+  because the signature does not verify, or because the requested
+  change is not permitted or fails an acceptance check. REFUSED
+  may also be a transient condition (for example a
   rate-limit rejection, see {{security-considerations}}); a child
   SHOULD NOT treat a single REFUSED as a permanent signal to stop, but
   MAY do so after repeated REFUSED responses over time.
@@ -305,6 +332,18 @@ BADKEY
   to the public SIG(0) key needed for signature verification, i.e.,
   the key is unknown to it. In this case the child should fall
   back to bootstrap of the SIG(0) public key ({{bootstrap}}).
+
+BADTIME
+: The inception and expiration times of the SIG(0) signature are not
+  acceptable to the UPDATE Receiver ({{replay}}), most likely due to
+  clock skew. The child should
+  check its clock before sending a newly signed UPDATE.
+
+BADKEY (17) and BADTIME (18) were defined for TSIG {{!RFC8945}}, which
+conveys them in an error field of its own. SIG(0) has no such field,
+so they are returned as extended RCODEs in the OPT record of the
+response. BADSIG is not used because its value (16) designates BADVERS
+in that context {{!RFC6891}}.
 
 When the
 child's key is known to the UPDATE Receiver but not (or no longer) trusted, the
@@ -322,6 +361,8 @@ DNS Error codes {{!RFC8914}} (see {{iana}}):
   required": indicating that the UPDATE Receiver only supports manual
   bootstrap ({{manual}}).
 
+An UPDATE Receiver MAY add other Extended DNS Errors to a response as
+a diagnostic aid; a child MUST NOT base its processing on them.
 Further detail, including inquiries about the state of a key, can be
 exchanged using the KeyState option of {{?I-D.berra-dnsop-keystate}}.
 
@@ -606,12 +647,13 @@ risk rather than an integrity risk: it cannot cause an unauthorized
 delegation change. Whether to act on unauthenticated responses when
 receiver-key trust cannot be established is subject to local policy.
 
-## Replay
+## Replay {#replay}
 
 A DNS UPDATE in this mechanism is protected by its SIG(0) signature,
 whose validity is bounded by the inception and expiration times of
 the signature (Section 3.3 of {{!RFC2931}}). Receivers MUST reject
-UPDATEs whose signature time is outside an acceptable window, and the
+UPDATEs whose signature time is outside an acceptable window (with
+RCODE BADTIME, see {{processing}}), and the
 window SHOULD be kept small, to limit the value of a captured UPDATE
 to an attacker.
 
@@ -740,6 +782,13 @@ the "Extended DNS Error Codes" registry {{!RFC8914}}:
 > Fixed examples (wildcard DSYNC owner names, ServiceMode SVCB record,
 > reserved example names) and IANA table formats; dropped references
 > not needed for the specification.
+
+> Addressed implementation feedback from Karl Dyson: UPDATEs MUST
+> include an OPT record (FORMERR otherwise), as BADKEY, BADTIME and
+> Extended DNS Errors cannot be returned without EDNS(0); BADTIME for
+> signatures outside the time window; REFUSED when the signature of a
+> trusted key does not verify. The processing section now lists the
+> checks in order, with the response for each failure.
 
 > Addressed the DNSDIR review (David Blacka): the document defines no
 > new message format, but the UPDATE Receiver's processing differs
