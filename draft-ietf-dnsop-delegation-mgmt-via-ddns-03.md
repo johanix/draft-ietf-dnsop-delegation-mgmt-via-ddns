@@ -33,6 +33,12 @@ author:
     organization: The Swedish Internet Foundation
     country: Sweden
     email: leon.fernandez@internetstiftelsen.se
+ -
+    ins: P. Thomassen
+    name: Peter Thomassen
+    organization: deSEC
+    country: Germany
+    email: peter@desec.io
 
 normative:
 
