@@ -451,6 +451,13 @@ lookup failure, rules the method out). Furthermore, a key validated
 with that method MUST NOT supersede a trusted key that was validated
 with another method.
 
+OPEN QUESTION: Which party selects the bootstrap method? Previous
+versions of this document said that a child SHOULD prefer the
+strongest method the parent advertises that it can satisfy. However,
+the bootstrap UPDATE does not name a method, and it is the UPDATE
+Receiver that performs the validation. The two paragraphs above
+therefore leave the selection to the UPDATE Receiver.
+
 In case of validation success the key SHOULD be promoted to "trusted"
 by the UPDATE Receiver. At this point the `DEL` instruction takes
 effect, i.e., any previous keys are
@@ -528,7 +535,8 @@ multiple times. The lookups MUST use TCP or, where the nameserver
 supports it, an encrypted transport such as DoT or DNS over QUIC (DoQ)
 {{?RFC9250}}. Validation succeeds if the KEY RRset is consistent over
 time and space and contains the key received in the bootstrap UPDATE.
-For the limitations of this method, see {{sec-bootstrap}}.
+This method provides no cryptographic authentication of the key and
+is NOT RECOMMENDED (see {{sec-bootstrap}}).
 
 ### Manual Bootstrap {#manual}
 
@@ -727,10 +735,11 @@ That is a risk introduced by this mechanism: these children have no
 other automated way to change the delegation, and a
 temporary ability to manipulate responses becomes permanent control.
 The method's strength against on-path attackers increases
-with the number and diversity of vantage points used. Still, this
-is the weakest of the defined bootstrap methods; for DS
-provisioning, {{!RFC9615}} (which updates {{!RFC8078}}) establishes
-authenticated bootstrapping as
+with the number and diversity of vantage points used. It remains
+the weakest of the defined bootstrap methods, which is why
+{{unsigned}} recommends against it; for DS
+provisioning, {{!RFC9615}} (which updates {{!RFC8078}}) likewise
+establishes authenticated bootstrapping as
 preferred over the methods of Section 3 of {{!RFC8078}}.
 
 An attacker able to forge the SVCB record announcing the supported
@@ -957,6 +966,9 @@ the "Extended DNS Error Codes" registry {{!RFC8914}}:
 > responses are disregarded once the UPDATE Receiver's key is trusted;
 > spoofed DSYNC responses; signature time window and replay rule as
 > in RFC 8945.
+
+> The unsigned bootstrap method is NOT RECOMMENDED. Open questions are
+> marked "OPEN QUESTION" in the text.
 
 > Addressed the SECDIR review (Donald Eastlake): Security
 > Considerations on the power of the SIG(0) key (key protection,
