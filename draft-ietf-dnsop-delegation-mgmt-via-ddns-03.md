@@ -101,25 +101,36 @@ UPDATE in this case is essentially a message that says:
 The mechanism is thus not dependent on the child (and parent) being
 DNSSEC-signed.
 
-This document does not define a new update mechanism. The child's
-update to the delegation information is an ordinary SIG(0)-signed DNS
-UPDATE. What this document adds is a way for the parent to announce,
-via the DSYNC mechanism {{!RFC9859}}, whether it accepts such updates
-for a given child and where they are to be sent, together with the
-SIG(0) key management needed to authenticate them.
-
 Updating delegation information in the parent via DNS UPDATE is not a
 new idea; there is prior art, including the expired
-{{?I-D.andrews-dnsop-update-parent-zones}}. Locating the target via
-DSYNC addresses two problems with using DNS UPDATE across
-organizational boundaries: the sender needs to know where to send the
-update, and the recipient may want to subject it to policy checks and
-feed it into a provisioning system, rather than have a primary
-nameserver apply it to the running zone.
+{{?I-D.andrews-dnsop-update-parent-zones}}. Using DNS UPDATE across
+organizational boundaries, however, poses two problems: the sender
+needs to know where to send the update, and the recipient will
+typically not want a primary nameserver to apply it to the running
+zone automatically.
 
-Readers are expected to be familiar with DNS UPDATE, SIG(0),
-generalized notifications, and DNSSEC {{!RFC9364}}. DNS-specific
-terminology can be found in {{!RFC9499}}.
+This document addresses both. It does not define a new message
+format: the child's request is an ordinary SIG(0)-signed DNS UPDATE
+message. What this document adds is
+
+* a way for the parent to announce, via the DSYNC mechanism
+  {{!RFC9859}}, whether it accepts such updates for a given child and
+  where they are to be sent ({{locating}});
+
+* rules for how the recipient handles them ({{processing}}): unlike a
+  primary server implementing {{!RFC2136}}, it does not apply the
+  update to the zone directly, but subjects the requested change to
+  policy and acceptance checks and may then pass it on to a
+  provisioning system;
+
+* the SIG(0) key management needed to authenticate the updates
+  ({{keys}}).
+
+Readers are expected to be familiar with DNS UPDATE, SIG(0), and
+DNSSEC {{!RFC9364}}, as well as with generalized notifications, in
+particular with the DSYNC record type and its use for locating a
+parent-side service (Sections 2, 3, and 4.1 of {{!RFC9859}}).
+DNS-specific terminology can be found in {{!RFC9499}}.
 
 ## Requirements Notation
 
@@ -179,11 +190,13 @@ By publishing a DSYNC record with this scheme and with {RRtype} set to
 ANY, a parent announces that DNS UPDATEs for delegation maintenance
 are accepted by the UPDATE Receiver at that location.
 
-The UPDATE
+Apart from the new scheme, the UPDATE
 mechanism uses exactly the same method of publishing and locating the
-target of
-the UPDATE as is used for generalized NOTIFY (Sections 3 and 4.1 of
-{{!RFC9859}}).
+target as is used for generalized NOTIFY: the parent publishes the
+DSYNC record as described in Section 3 of {{!RFC9859}}, and the sender
+determines the name to look up (such as `child._dsync.example.` for
+the child zone `child.example.`) and retrieves the DSYNC RRset by
+following the steps of Section 4.1 of {{!RFC9859}}.
 
 Example 1: a parent zone announces support for DNS UPDATE as a
 mechanism for delegation synchronization for all child zones:
@@ -222,9 +235,9 @@ server or by a separate agent for the child, at the time that the
 delegation information for the child zone changes in some way that
 requires an update in the parent zone. If it contains a record
 with the "UPDATE" scheme, the child sends a DNS UPDATE with the exact
-change to the indicated target, signed with its SIG(0) key. Changes to
-the delegation information and changes to the KEY RRset are sent in
-separate UPDATE messages.
+change to the indicated target, signed with its SIG(0) key. An UPDATE
+message MUST NOT contain both changes to the delegation information
+and changes to the KEY RRset.
 
 DNS UPDATEs SHOULD
 be carried over TCP (or a connection-oriented secure transport such
@@ -249,7 +262,8 @@ checks succeed:
 2. Update policy: The UPDATE only contains changes permitted by the
    UPDATE Receiver's policy, which typically allows only changes to
    the NS RRset, glue and DS RRset. Changes to the child's KEY RRset
-   are accepted only as described in {{keys}}.
+   are accepted only as described in {{keys}}. An UPDATE that contains
+   both kinds of changes MUST be rejected with RCODE FORMERR.
 
 3. Acceptance checks: The requested change passes the same acceptance
    checks that apply when a change is requested via CDS/CDNSKEY or
@@ -384,7 +398,11 @@ records in place of CDS/CDNSKEY records and with the signaling type
 `_sig0key` in place of `_dsboot`. To this end, the KEY RRset published
 at the child apex is co-published at the signaling name under each
 signaling domain (Section 4.1 of {{!RFC9615}}), i.e., at
-`_sig0key.{child}._signal.{nameserver}`.
+`_sig0key.{child}._signal.{nameserver}`. As in {{!RFC9615}}, the copy
+at the child apex is part of this method: it is retrieved without
+DNSSEC validation and compared with the authenticated copies. This is
+unrelated to the method of {{at-apex}}, which only applies to securely
+delegated child zones.
 
 Example: assume that the unsigned child zone `child.example.` has
 the nameservers `ns1.example.net`, `ns2.example.org`, and
@@ -451,7 +469,11 @@ supports the secure automatic bootstrap methods `at-apex` and
 
 Once the UPDATE Receiver has the key, the
 child can update it via a DNS UPDATE just like updating the NS RRset,
-the DS RRset or the glue in the parent zone. The decision of whether
+the DS RRset or the glue in the parent zone. Such an UPDATE differs
+from a bootstrap UPDATE only in the key that signs it: it is signed
+with the currently trusted key instead of the key that it adds, and
+the new key is therefore trusted without further validation. The
+decision of whether
 to allow SIG(0) key rollover via
 DNS UPDATE is left as parent-side policy; the alternative is for the
 child to re-bootstrap.
@@ -511,7 +533,10 @@ target of the DNS UPDATE is operated by the registrar (or possibly
 that the DNS UPDATE is forwarded to the registrar). The registrar
 performs its normal verifications of a change and then transforms the
 update into an EPP {{?RFC5730}} transaction to communicate it to the
-registry.
+registry. For the child to find its registrar's UPDATE Receiver, the
+registry publishes a child-specific DSYNC record with that receiver
+as the target (Section 3.2 of {{!RFC9859}}; see Example 2 in
+{{locating}}).
 
 When a DS RRset is updated, the recommendation to temporarily reduce
 its TTL in order to allow for rollback (Recommendation 2 in Section
@@ -715,6 +740,13 @@ the "Extended DNS Error Codes" registry {{!RFC8914}}:
 > Fixed examples (wildcard DSYNC owner names, ServiceMode SVCB record,
 > reserved example names) and IANA table formats; dropped references
 > not needed for the specification.
+
+> Addressed the DNSDIR review (David Blacka): the document defines no
+> new message format, but the UPDATE Receiver's processing differs
+> from RFC 2136; the DSYNC lookup is described directly; an UPDATE
+> MUST NOT mix delegation and KEY changes; clarified how via-ns
+> relates to at-apex, how a key rollover differs from a bootstrap
+> UPDATE, and how a child finds a registrar's UPDATE Receiver.
 
 * draft-ietf-dnsop-delegation-mgmt-via-ddns-02
 
