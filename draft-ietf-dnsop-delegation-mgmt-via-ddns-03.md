@@ -268,8 +268,16 @@ a response cannot carry unless the request did (Section 7 of
 
 The OPT record MAY carry an EDNS0 Report-Channel option {{!RFC9567}}
 naming the child's agent domain, as Section 4 of {{!RFC9859}}
-describes for NOTIFY messages. As part of the signed UPDATE, it is
-authenticated by the SIG(0) signature.
+describes for NOTIFY messages. As specified in Section 4.2.1 of
+{{!RFC9859}}, the agent domain MUST be subordinate or equal to one
+of the NS hostnames of the child's delegation in the parent zone;
+otherwise, the UPDATE Receiver ignores the option.
+
+In a report query (Section 6.1.1 of {{!RFC9567}}), the subject query
+name is the child zone, the QTYPE label holds the type of each RRset
+whose change failed, and the extended DNS error code is 0 (Other
+Error) {{!RFC8914}} unless a more specific one applies. Example for a
+failed DS change: `_er.43.child.example.<EDE>._er.<agent domain>`.
 
 ## Processing the UPDATE in the UPDATE Receiver {#processing}
 
@@ -471,7 +479,9 @@ In case of validation success the key SHOULD be promoted to "trusted"
 by the UPDATE Receiver. At this point the `DEL` instruction takes
 effect, i.e., any previous keys are deleted. In case of validation
 failure the key MUST NOT, without additional validation, be
-promoted. The UPDATE Receiver MUST NOT delete any old keys until the
+promoted. If the bootstrap UPDATE carried a Report-Channel option
+({{sending}}), the UPDATE Receiver SHOULD report the failure to that
+agent domain. The UPDATE Receiver MUST NOT delete any old keys until the
 new key has been validated and therefore promoted to "trusted". This
 prevents an adversary from causing a parent to invalidate the child
 key by just sending a self-signed bootstrap UPDATE.
@@ -496,8 +506,9 @@ from a single nameserver is not sufficient: in a multi-provider
 setup, one provider could otherwise publish a key of its own and take
 over the delegation. A nameserver that does not respond SHOULD be
 retried later. Unlike in Section 3 of {{!RFC9975}}, it is not removed
-from consideration; the key stays "known" until every nameserver has
-responded.
+from consideration: if responses from all addresses have not been
+obtained by the time the UPDATE Receiver stops retrying, validation
+fails.
 
 ### When Child Nameservers Are In DNSSEC-signed Zones {#via-ns}
 
@@ -647,8 +658,7 @@ private key to sign responses to the child. The SIG(0) signature of a
 response also covers the request (Section 3.1 of {{!RFC2931}}), which
 binds the response to the UPDATE that it answers. An UPDATE Receiver
 that publishes a KEY record at its {target} MUST sign all its
-responses, including responses to UPDATE messages; a child that trusts
-that key disregards unsigned responses.
+responses.
 
 An UPDATE Receiver that signs its responses MUST use the {target} of
 the DSYNC record as the signer name and MUST publish its public SIG(0)
@@ -665,7 +675,7 @@ learned are DNSSEC-secure. Otherwise, manual bootstrap is
 required. The same out-of-band mechanisms available for bootstrapping
 the child key (email, web form, etc.) may be used.
 
-A child that trusts the UPDATE Receiver's key SHOULD disregard
+A child that trusts the UPDATE Receiver's key MUST disregard
 responses that do not carry a valid signature made with that key (see
 {{sec-responses}}).
 
@@ -743,7 +753,7 @@ to use this information as they see fit".
 tdns
 : Organization: The Swedish Internet Foundation. Implements both the
   child side and the UPDATE Receiver: bootstrap by at-apex, via-ns
-  and, as an option, unsigned; SVCB publication; signed KeyState
+  and, as an option, unsigned; SVCB publication; signed
   responses. Written in Go, BSD 2-Clause license,
   <https://github.com/johanix/tdns>. Contact: Johan Stenstam.
   tdns is the reference implementation of this document. It
@@ -908,6 +918,11 @@ processing, e.g., by rate limiting per source address, by bounding the
 number and lifetime of "known" keys (evicting old ones rather than
 refusing new ones, so that a child's own bootstrap cannot be blocked),
 and by refusing bootstrap UPDATEs for names that are not delegated.
+
+An UPDATE Receiver that signs its responses spends one signature per
+response, also for requests that fail authentication. It MAY
+therefore drop a request that exceeds a rate limit instead of
+answering it.
 
 ## Choice of SIG(0) Signature Algorithm
 
@@ -1131,6 +1146,15 @@ the "Extended DNS Error Codes" registry {{!RFC8914}}:
 > applies when the DS also changes through other channels;
 > replay needs an on-path position; dropped the remark on PQ
 > code point assignment.
+
+> At-apex validation fails if not all nameservers have answered by
+> the time the UPDATE Receiver stops retrying. The Report-Channel
+> agent domain must be at or below an NS hostname of the
+> delegation, as for NOTIFY; the report query names the child zone
+> and the types of the failed RRsets. Failed bootstrap validations
+> are reported. The Denial of Service section covers the cost of
+> signing responses. A child that trusts the UPDATE Receiver's key
+> MUST disregard unsigned responses.
 
 * draft-ietf-dnsop-delegation-mgmt-via-ddns-02
 
